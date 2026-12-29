@@ -1,0 +1,90 @@
+import torch
+import cv2
+import numpy as np
+import warnings
+import serial
+import time
+
+# connection to arduino ide serial
+SERIAL_PORT = '/dev/cu.usbmodem14101' 
+BAUD_RATE = 115200
+
+try:
+    arduino = serial.Serial(SERIAL_PORT, BAUD_RATE, timeout=0.1)
+    time.sleep(2) 
+    print(f"port: {SERIAL_PORT}")
+except Exception as e:
+    print(f"can't connect to arduino: {e}")
+    arduino = None
+
+# inverse kinematics function
+def ik(x, y, ball_z=0.0):
+    L1 = 17.0             
+    L2 = 15.5             
+    SHOULDER_HEIGHT = 11.5 
+    base_rad = np.arctan2(x, y)
+    base_deg = np.degrees(base_rad)
+    d = np.sqrt(x**2 + y**2)
+    z_gap = ball_z - SHOULDER_HEIGHT 
+    r = np.sqrt(d**2 + z_gap**2)
+    if r> (L1+L2) or r <abs(L1 - L2):
+        return None
+    cos_alpha = (L1**2 + r**2 - L2**2) / (2 * L1 * r)
+    alpha = np.arccos(np.clip(cos_alpha, -1.0, 1.0))
+    beta = np.arctan2(z_gap, d)
+    shoulder_deg = np.degrees(beta + alpha)
+    cos_elbow = (L1**2 + L2**2 - r**2) / (2 * L1 * L2)
+    elbow_deg = np.degrees(np.arccos(np.clip(cos_elbow, -1.0, 1.0)))
+    servo_base = 90.0 + base_deg
+    servo_shoulder = 90.0 + shoulder_deg 
+    servo_elbow = 180.0 - elbow_deg
+    return {
+        "base": int(np.clip(servo_base, 0, 180)),
+        "shoulder": int(np.clip(servo_shoulder, 0, 180)),
+        "elbow": int(np.clip(servo_elbow, 0, 180))
+    }
+
+# yolov5 detection + camera calibration/detection + conversion between cm -> pixels + calculate angle 
+model = torch.hub.load('ultralytics/yolov5', 'custom', path='runs/train/exp3/weights/best.pt')
+calib_data = np.load('lens_calibration.npz')
+camera_matrix = calib_data['mtx']
+dist_coeffs = calib_data['dist']
+CAMERA_HEIGHT_CM = 34.0    
+PIXELS_PER_CM = 23.103     
+cap = cv2.VideoCapture(0)
+
+while cap.isOpened():
+    ret, frame = cap.read()
+    if not ret: break
+    frame = cv2.undistort(frame, camera_matrix, dist_coeffs, None, camera_matrix)
+    h, w, _ = frame.shape
+    cx, cy = w // 2, h // 2 
+    results = model(frame)
+    
+    for *box, conf, cls in results.xywh[0]:
+        px_x, px_y, px_w, px_h = map(int, box)
+        cm_x = (px_x - cx)/PIXELS_PER_CM
+        cm_y = (px_y - cy)/PIXELS_PER_CM
+        angles = ik(cm_x, cm_y, ball_z=0.0)
+        if angles:
+            b, s, e = angles['base'], angles['shoulder'], angles['elbow']
+            label = f"B:{b} S:{s} E:{e}"
+            if arduino and arduino.is_open:
+                packet = f"{b},{s},{e}\n"
+                arduino.write(packet.encode('utf-8'))
+                print(f"sent -> {packet.strip()}")
+        else:
+            label = "can't reach"
+        x1, y1 = int(px_x - px_w/2), int(px_y - px_h/2)
+        x2, y2 = int(px_x + px_w/2), int(px_y + px_h/2)
+        cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 255, 0), 2)
+        cv2.putText(frame, label, (x1, y1 - 10), 0, 0.5, (255, 255, 255))
+
+    cv2.line(frame, (cx, 0), (cx, h), (255, 0, 0), 1)
+    cv2.line(frame, (0, cy), (w, cy), (255, 0, 0), 1)
+    cv2.imshow('live feed', frame)
+    if cv2.waitKey(1) & 0xFF == ord('q'): break
+if arduino:
+    arduino.close()
+cap.release()
+cv2.destroyAllWindows()

@@ -1,0 +1,59 @@
+//code from arduino ide to move servos after reading from detection code
+
+#include <Servo.h>
+
+// servos + arduinos pins
+Servo baseServo;
+Servo shoulderServo;
+Servo elbowServo;
+const int BUTTON_PIN = 2; 
+const int BASE_PIN = 9;
+const int SHOULDER_PIN = 10;
+const int ELBOW_PIN = 11;
+bool systemActive = false;
+
+/// init stuff
+void setup() {
+  Serial.begin(115200);
+  
+  pinMode(BUTTON_PIN, INPUT_PULLUP);
+  baseServo.attach(BASE_PIN);
+  shoulderServo.attach(SHOULDER_PIN);
+  elbowServo.attach(ELBOW_PIN);
+    baseServo.write(0 );
+  shoulderServo.write(0);
+  elbowServo.write(90);
+  
+  Serial.println("SYSTEM READY: Press the button to start tracking.");
+}
+
+void loop() {
+  if (!systemActive) {
+    if (digitalRead(BUTTON_PIN) == LOW) {
+      systemActive = true;
+      Serial.println("STARTING SYSTEM: Arm activated!");
+      delay(500);
+    }
+    return;
+
+  //parsing and setting servos to appropriate angles
+  if (Serial.available() > 0) {
+    String dataString = Serial.readStringUntil('\n');
+    
+    int comma1 = dataString.indexOf(',');
+    int comma2 = dataString.indexOf(',', comma1 + 1);
+    
+    if (firstComma != -1 && secondComma != -1) {
+      int baseAngle = dataString.substring(0, comma1).toInt();
+      int shoulderAngle = dataString.substring(comma1 + 1, comma2).toInt();
+      int elbowAngle = dataString.substring(comma2 + 1).toInt();
+      
+      baseAngle = constrain(baseAngle, 0, 180);
+      shoulderAngle = constrain(shoulderAngle, 0, 180);
+      elbowAngle = constrain(elbowAngle, 0, 180);
+      baseServo.write(baseAngle);
+      shoulderServo.write(shoulderAngle);
+      elbowServo.write(elbowAngle);
+     }
+  }
+}
